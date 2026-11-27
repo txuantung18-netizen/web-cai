@@ -2456,7 +2456,7 @@ Presentation:
             }
 
             function findVisibleQuestionDialog() {
-                return Array.from(document.querySelectorAll('.MuiDialogContent-root')).find(el => {
+                return Array.from(document.querySelectorAll('.MuiDialogContent-root, ._20zsK')).find(el => {
                     const rect = el.getBoundingClientRect();
                     const question = el.querySelector('.questionRender');
                     const style = getComputedStyle(el);
@@ -2502,7 +2502,7 @@ Presentation:
             async function captureQuestionDialog(dialog) {
                 const question = dialog.querySelector('.questionRender');
                 const images = [...dialog.querySelectorAll('img')];
-                if (question && images.length === 1 && question.contains(images[0]) && !question.textContent.trim() && questionImageUrl(images[0].currentSrc || images[0].src)) {
+                if (!dialog.matches('._20zsK') && question && images.length === 1 && question.contains(images[0]) && !question.textContent.trim() && questionImageUrl(images[0].currentSrc || images[0].src)) {
                     setStatus('Đang lấy ảnh đề gốc để giữ rõ chữ và bảng…');
                     return originalQuestionImage(images[0].currentSrc || images[0].src);
                 }
