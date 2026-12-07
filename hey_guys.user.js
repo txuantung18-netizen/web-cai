@@ -932,6 +932,11 @@ Presentation:
                     </select>
                   </div>
                   <div class="row">
+                    <label class="chk" title="Chụp toàn bộ trang đang mở thay vì chọn một vùng trên màn hình">
+                      <input type="checkbox" id="captureFullPage"> <span>Chụp toàn trang (có thể chữ nhỏ)</span>
+                    </label>
+                  </div>
+                  <div class="row">
                     <label class="chk" title="Collaborative review loop, maximum 3 runs per day">
                       <input type="checkbox" id="multiAgent"> <span>Multi-agent (3/day)</span>
                     </label>
@@ -1212,6 +1217,9 @@ Presentation:
             const savedImageMode = localStorage.getItem('ioeai_image_mode');
             imageModeSel.value = ['transcribe', 'analyze', 'direct-solve'].includes(savedImageMode) ? savedImageMode : 'review';
             imageModeSel.addEventListener('change', () => localStorage.setItem('ioeai_image_mode', imageModeSel.value));
+            const captureFullPageEl = $('captureFullPage');
+            captureFullPageEl.checked = localStorage.getItem('ioeai_capture_full_page') === 'true';
+            captureFullPageEl.addEventListener('change', () => localStorage.setItem('ioeai_capture_full_page', String(captureFullPageEl.checked)));
             multiAgentEl.checked = readFlag('ioeai_multi_agent', false);
             multiAgentEl.addEventListener('change', () => writeFlag('ioeai_multi_agent', multiAgentEl.checked));
             function syncMultiAgentModel() {
@@ -1992,6 +2000,24 @@ Presentation:
                 }
             }
 
+            async function takeFullPageShot() {
+                if (typeof html2canvas !== 'function') throw new Error('Không có thư viện chụp trang. Hãy tắt Chụp toàn trang hoặc dùng Chụp đề.');
+                root.style.visibility = 'hidden';
+                try {
+                    await wait(120);
+                    const shot = await html2canvas(document.documentElement, {
+                        useCORS: true, allowTaint: false, logging: false,
+                        backgroundColor: '#ffffff', scale: 1,
+                        windowWidth: Math.max(document.documentElement.scrollWidth, innerWidth),
+                        windowHeight: Math.max(document.documentElement.scrollHeight, innerHeight),
+                        scrollX: 0, scrollY: 0,
+                        ignoreElements: el => el === root,
+                    });
+                    await overlayGameCanvasFrame(shot);
+                    return shot;
+                } finally { root.style.visibility = 'visible'; }
+            }
+
             const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
             async function canvasToFile(src) {
                 // Keep Vision input at a predictable size to reduce image tokens and request payload.
@@ -2380,6 +2406,12 @@ Presentation:
 
                 let file;
                 try {
+                    if (captureFullPageEl.checked) {
+                        setStatus('Đang chụp toàn bộ trang…');
+                        file = await canvasToFile(await takeFullPageShot());
+                        await handleImageWithVision(file, 'Ảnh chụp toàn bộ trang đang mở; hãy tìm câu hỏi, đề bài, hình vẽ và các đáp án có liên quan. Tập trung vào nội dung học tập, bỏ qua thanh điều hướng và phần trang trí.');
+                        return;
+                    }
                     const shot = await takeShot();
                     setStatus('Select the area to capture...');
                     const r = await selectRegionResizable(shot);
@@ -2456,10 +2488,16 @@ Presentation:
             }
 
             function findVisibleQuestionDialog() {
+                const selectors = '.MuiDialogContent-root, ._20zsK, ._1Vj_y';
                 return Array.from(document.querySelectorAll('.MuiDialogContent-root, ._20zsK')).find(el => {
+                return Array.from(document.querySelectorAll(selectors)).find(el => {
                     const rect = el.getBoundingClientRect();
                     const question = el.querySelector('.questionRender');
                     const style = getComputedStyle(el);
+                    if (el.matches('._1Vj_y')) {
+                        return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && !el.closest('[aria-hidden="true"]') &&
+                            Boolean(el.querySelector('#MathjaxArea2.panel-question-bank')) && el.querySelectorAll('.choice-image-grid .choice-image-item').length >= 2;
+                    }
                     return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && !el.closest('[aria-hidden="true"]') && question &&
                         (question.querySelector('img,math,mjx-container') || question.textContent.trim()) &&
                         (el.querySelector('form input, input[placeholder*="Đáp án"], input[type="radio"], input[type="checkbox"]') || el.querySelectorAll('button').length >= 2);
@@ -2469,7 +2507,9 @@ Presentation:
             function questionImageUrl(raw) {
                 try {
                     const url = new URL(raw, location.href);
+                    const allowedHost = ['images1.violympic.vn', 's3.vio.edu.vn'].includes(url.hostname);
                     return url.protocol === 'https:' && url.hostname === 'images1.violympic.vn' && !url.port && !url.username && !url.password ? url.href : null;
+                    return url.protocol === 'https:' && allowedHost && !url.port && !url.username && !url.password ? url.href : null;
                 } catch (_) { return null; }
             }
             async function originalQuestionImage(raw) {
@@ -2503,13 +2543,17 @@ Presentation:
                 const question = dialog.querySelector('.questionRender');
                 const images = [...dialog.querySelectorAll('img')];
                 if (!dialog.matches('._20zsK') && question && images.length === 1 && question.contains(images[0]) && !question.textContent.trim() && questionImageUrl(images[0].currentSrc || images[0].src)) {
+                const imageOnlyQuestion = !dialog.matches('._20zsK, ._1Vj_y') && question && images.length === 1 && question.contains(images[0]) && !question.textContent.trim() && questionImageUrl(images[0].currentSrc || images[0].src);
+                if (imageOnlyQuestion) {
                     setStatus('Đang lấy ảnh đề gốc để giữ rõ chữ và bảng…');
                     return originalQuestionImage(images[0].currentSrc || images[0].src);
                 }
                 if (typeof html2canvas !== 'function') throw new Error('html2canvas is unavailable');
                 const replacements = new Map();
                 const trusted = [...new Set(images.map(image => questionImageUrl(image.currentSrc || image.src)).filter(Boolean))];
+                const isImageChoiceQuestion = dialog.matches('._1Vj_y');
                 if (trusted.length > 8) throw new Error('Đề có quá nhiều ảnh. Hãy chụp vùng cần đọc.');
+                if (trusted.length > (isImageChoiceQuestion ? 12 : 8)) throw new Error('Đề có quá nhiều ảnh. Hãy chụp vùng cần đọc.');
                 await Promise.all(trusted.map(async url => replacements.set(url, await fileToDataURL(await originalQuestionImage(url)))));
                 root.style.visibility = 'hidden';
                 try {
@@ -2547,6 +2591,10 @@ Presentation:
                                 const file = await captureQuestionDialog(dialog);
                                 const fillAnswer = Boolean(dialog.querySelector('form input:not([type="radio"]):not([type="checkbox"]), input[placeholder*="Đáp án"]'));
                                 await handleImageWithVision(file, fillAnswer ? 'Dạng trả lời trên trang: nhập đáp án vào một ô trống. Không tự điền hoặc gửi biểu mẫu.' : 'Giữ nguyên các lựa chọn đáp án và bố cục hiện trên trang.');
+                                const context = dialog.matches('._1Vj_y')
+                                    ? 'Ảnh chụp toàn bộ khung câu hỏi Violympic. Hãy đọc cả đề, hình MathJax và bốn đáp án dạng ảnh; mô tả rõ từng đáp án theo thứ tự 1 đến 4. Không chọn hoặc gửi câu trả lời.'
+                                    : fillAnswer ? 'Dạng trả lời trên trang: nhập đáp án vào một ô trống. Không tự điền hoặc gửi biểu mẫu.' : 'Giữ nguyên các lựa chọn đáp án và bố cục hiện trên trang.';
+                                await handleImageWithVision(file, context);
                             } catch (err) {
                                 setBusy(false);
                                 setStatus('Không lấy được ảnh đề: ' + err.message + ' Bạn có thể dán ảnh chụp đề bằng Ctrl+V hoặc chọn Chụp đề.');
